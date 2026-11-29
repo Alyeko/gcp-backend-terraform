@@ -1,0 +1,71 @@
+name: Deploy GCP infrastructure
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "terraform/**"
+      - ".github/workflows/terraform-deploy.yaml"
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  terraform:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: terraform/infrastructure
+    steps:
+      - name: Check out Terraform repository
+        uses: actions/checkout@v4
+
+      - name: Authenticate to Google Cloud using Workload Identity Federation
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOYER_SERVICE_ACCOUNT }}
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.9.8
+
+      - name: Create backend configuration
+        env:
+          STATE_BUCKET: tfstate-2026-cicd-github-cloudrun
+        run: |
+          set -euo pipefail
+          test -n "${STATE_BUCKET}"
+          cat > backend-config.hcl <<EOF
+          bucket = "${STATE_BUCKET}"
+          prefix = "mosaic/infrastructure"
+          EOF
+
+      - name: Terraform format
+        run: terraform fmt -check -recursive ..
+
+      - name: Terraform init
+        run: terraform init -backend-config=backend-config.hcl
+
+      - name: Terraform validate
+        run: terraform validate
+
+      - name: Terraform plan
+        env:
+          TF_VAR_project_id: cicd-github-cloudrun
+          TF_VAR_container_image: europe-west2-docker.pkg.dev/cicd-github-cloudrun/mosaic/mosaic-backend:48331ee67cde053c2a868fa1696118915e7685a6
+          TF_VAR_skills_bucket_name: persistent-volume-bucket
+          TF_VAR_skills_repository_url: https://github.com/Alyeko/skills.git
+        run: terraform plan -out=tfplan
+
+      - name: Terraform apply
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          TF_VAR_project_id: cicd-github-cloudrun
+          TF_VAR_container_image: europe-west2-docker.pkg.dev/cicd-github-cloudrun/mosaic/mosaic-backend:48331ee67cde053c2a868fa1696118915e7685a6
+          TF_VAR_skills_bucket_name: persistent-volume-bucket
+          TF_VAR_skills_repository_url: https://github.com/Alyeko/skills.git
+        run: terraform apply -auto-approve tfplan
